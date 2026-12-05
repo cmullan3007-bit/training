@@ -1,10 +1,11 @@
 // Offline-Cache: App-Dateien werden beim ersten Laden gespeichert.
 // Bei jeder neuen App-Version VERSION erhöhen.
-const VERSION = 'training-v2';
+// cache: 'reload' beim Installieren, sonst landen evtl. alte Dateien aus dem Browser-Cache im neuen Speicher.
+const VERSION = 'training-v3';
 const FILES = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png', './apple-touch-icon.png'];
 
 self.addEventListener('install', e => {
-  e.waitUntil(caches.open(VERSION).then(c => c.addAll(FILES)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(VERSION).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', e => {
@@ -21,7 +22,8 @@ self.addEventListener('fetch', e => {
   e.respondWith(
     caches.open(VERSION).then(async cache => {
       const hit = await cache.match(e.request, { ignoreSearch: true });
-      const net = fetch(e.request)
+      // no-cache: am Browser-Cache vorbei beim Server nachfragen, damit Updates sofort ankommen.
+      const net = fetch(e.request, { cache: 'no-cache' })
         .then(res => { if (res && res.ok) cache.put(e.request, res.clone()); return res; })
         .catch(() => null);
       if (hit) { e.waitUntil(net); return hit; }
