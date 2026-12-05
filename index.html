@@ -188,7 +188,7 @@ let D;
 function defStart() { const d = new Date(); const wd = (d.getDay() + 6) % 7; d.setDate(d.getDate() + (wd >= 5 ? 7 - wd : -wd)); return ds(d); }
 function load() {
   try { D = JSON.parse(localStorage.getItem(KEY)); } catch (e) { D = null; }
-  D = Object.assign({ v: 1, settings: {}, bw: [], sessions: {}, acts: {}, custom: {} }, D || {});
+  D = Object.assign({ v: 1, settings: {}, bw: [], sessions: {}, acts: {}, custom: {}, moves: {} }, D || {});
   D.settings = Object.assign({ start: defStart(), deloads: [], skips: [], lastBackup: null }, D.settings);
 }
 function save() { try { localStorage.setItem(KEY, JSON.stringify(D)); } catch (e) { toast('Speichern fehlgeschlagen!'); } }
@@ -260,7 +260,15 @@ function fatigue(H) { return [...ANCHORS].filter(n => trend(H[n]).k === 'down');
 
 /* ---------- State ---------- */
 let view = 'heute', cur = { date: todayS(), day: null }, detail = null, sheetSlot = null, pendingImport = null;
-function curDay() { return cur.day || D.sessions[cur.date]?.day || dayOf(cur.date); }
+// Welcher Plan an einem Datum gilt: verschoben (moves) > schon eingetragen > Wochentag.
+function curDay() { return cur.day || D.moves[cur.date] || D.sessions[cur.date]?.day || dayOf(cur.date); }
+const hasReps = d => Object.values(D.sessions[d]?.ex || {}).some(e => (e.sets || []).some(s => num(s.r)));
+// Gym-Tage dieser Woche vor dem Datum, die noch nicht trainiert wurden.
+function missed(date) {
+  const m = ds(monday(date)), idx = ORDER.indexOf(dayOf(date)), done = new Set();
+  for (let i = 0; i < 7; i++) { const d = addDays(m, i); if (hasReps(d)) done.add(D.sessions[d].day); }
+  return ORDER.slice(0, idx).filter(k => PLAN[k].slots && !done.has(k));
+}
 
 /* ---------- Heute ---------- */
 function slotName(sid, slot) { return D.sessions[cur.date]?.ex?.[sid]?.name || cur['pick_' + sid] || slot.opts[0]; }
@@ -268,8 +276,17 @@ function renderHeute() {
   const H = history(), day = curDay(), P = PLAN[day], ph = phaseOf(cur.date), today = todayS();
   const wk = weekIdx(cur.date);
   const phTxt = wk < 0 ? `Programmstart am ${fmtLong(D.settings.start)}` : `Woche ${wk + 1} · ${PH[ph.k][0]}` + (ph.k === 'auf' ? (ph.due ? ' (Deload verschoben)' : ` (${ph.n}/${ph.len})`) : '');
-  let h = `<h1>${esc(DNAME[day])}</h1><p class="sub">${esc(P.title)} · ${cur.date === today ? 'heute' : esc(fmtLong(cur.date))}</p>`;
-  h += `<div class="days" role="group" aria-label="Plan wählen">${ORDER.map(k => `<button data-day="${k}" class="${PLAN[k].slots ? 'gym' : ''} ${k === dayOf(today) ? 'today' : ''}" aria-pressed="${k === day}">${DNAME[k].slice(0, 2)}</button>`).join('')}</div>`;
+  const own = dayOf(cur.date), moved = day !== own, when = cur.date === today ? 'heute' : fmtLong(cur.date);
+  let h = moved
+    ? `<h1>${esc(DNAME[day])}-Training</h1><p class="sub">${esc(P.title)} · ${esc(when)} (${esc(DNAME[own])})</p>`
+    : `<h1>${esc(DNAME[day])}</h1><p class="sub">${esc(P.title)} · ${esc(when)}</p>`;
+  h += `<p class="muted" style="margin:10px 0 0">Anderes Training machen? Tag antippen.</p>`;
+  h += `<div class="days" role="group" aria-label="Plan wählen">${ORDER.map(k => `<button data-day="${k}" class="${PLAN[k].slots ? 'gym' : ''} ${k === own ? 'today' : ''}" aria-pressed="${k === day}">${DNAME[k].slice(0, 2)}</button>`).join('')}</div>`;
+  if (moved) h += `<div class="info">Verschoben: ${esc(when === 'heute' ? 'Heute' : 'Am ' + when)} machst du das <b>${esc(DNAME[day])}-Training</b>. Es wird unter diesem Datum gespeichert, der restliche Plan bleibt gleich. <button class="back" data-act="unmove">Zurück zum ${esc(DNAME[own])}-Plan</button></div>`;
+  else if (!P.slots && wk >= 0 && !hasReps(cur.date)) {
+    const open = missed(cur.date);
+    if (open.length) h += `<div class="info">Diese Woche noch offen: ${open.map(k => `<b>${esc(DNAME[k])}</b> (${esc(PLAN[k].title)})`).join(', ')}. Willst du es heute nachholen? <div class="row" style="margin-top:8px;flex-wrap:wrap">${open.map(k => `<button class="btn ghost" data-day="${k}">${esc(DNAME[k])} heute machen</button>`).join('')}</div></div>`;
+  }
   h += `<div class="phase"><b>${esc(phTxt)}</b><p>${esc(PH[ph.k][1])}</p></div>`;
   const fat = fatigue(H);
   if (fat.length >= 2 && ph.k !== 'del') h += `<div class="warn"><p><b>Ermüdung:</b> ${fat.map(esc).join(', ')} wurden zwei Einheiten in Folge schwächer. Empfehlung: Deload diese Woche.</p><button class="btn" data-act="deloadNow">Deload diese Woche starten</button></div>`;
@@ -469,9 +486,16 @@ $('#app').addEventListener('change', e => {
   if (t.id === 'startIn' && t.value) { D.settings.start = ds(monday(t.value)); D.settings.deloads = []; D.settings.skips = []; save(); render(); toast('Programmstart gespeichert'); }
   if (t.id === 'impFile' && t.files[0]) { t.files[0].text().then(checkImport); }
 });
+// Training auf ein anderes Datum legen; wird gespeichert, damit es nach dem Schließen der App bleibt.
+function setDay(k) {
+  const d = cur.date, own = dayOf(d), logged = D.sessions[d]?.day;
+  if (k === own && (!logged || logged === own)) delete D.moves[d]; else D.moves[d] = k;
+  cur.day = null; save(); render();
+  if (k !== own) toast(`${DNAME[k]}-Training für ${d === todayS() ? 'heute' : fmtD(d)}`);
+}
 $('#app').addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return;
-  if (b.dataset.day) { cur.day = b.dataset.day; render(); return; }
+  if (b.dataset.day || b.dataset.act === 'unmove') { setDay(b.dataset.day || dayOf(cur.date)); scrollTo(0, 0); return; }
   if (b.dataset.actid) { const a = (D.acts[cur.date] ??= {}); a[b.dataset.actid] = !a[b.dataset.actid]; save(); render(); return; }
   if (b.dataset.detail) { detail = b.dataset.detail; render(); scrollTo(0, 0); return; }
   const act = b.dataset.act, sid = b.dataset.sid;

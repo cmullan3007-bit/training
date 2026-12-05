@@ -1,6 +1,6 @@
 // Offline-Cache: App-Dateien werden beim ersten Laden gespeichert.
 // Bei jeder neuen App-Version VERSION erhöhen.
-const VERSION = 'training-v1';
+const VERSION = 'training-v2';
 const FILES = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png', './apple-touch-icon.png'];
 
 self.addEventListener('install', e => {
