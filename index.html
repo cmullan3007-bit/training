@@ -61,6 +61,12 @@ button{font:inherit;color:inherit;cursor:pointer}
 .chip{border:1px solid var(--line);background:none;border-radius:99px;padding:4px 11px;min-height:34px;font-size:13px;font-weight:600;color:var(--mut)}
 .chip[aria-pressed=true]{background:color-mix(in srgb,var(--acc) 16%,transparent);border-color:var(--acc);color:var(--ink)}
 input.note{margin-top:6px;font-size:15px;padding:8px 10px}
+.grp{margin:12px 0 0;font-size:13px;color:var(--mut);font-weight:600}
+.ord{display:flex;align-items:center;gap:8px;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:6px 6px 6px 12px;margin-bottom:6px}
+.ord span{flex:1;font-weight:600}
+.ord button{width:44px;height:44px;border:1px solid var(--line);background:none;border-radius:10px;font-size:18px}
+.ord button:disabled{opacity:.3}
+.tools{display:flex;gap:8px;margin:0 0 10px}
 .res{margin:8px 0 0;font-size:14px;font-weight:600}
 .res:empty{display:none}
 .del{border:0;background:none;color:var(--mut);font-size:20px;min-height:44px}
@@ -174,6 +180,14 @@ const DNAME = { mo: 'Montag', di: 'Dienstag', mi: 'Mittwoch', do: 'Donnerstag', 
 const BW = new Set(['Weighted Dips', 'Weighted Pull-ups', 'Klimmzüge (Körpergewicht)', 'Dips (Körpergewicht)']);
 const ANCHORS = new Set(['Weighted Dips', 'Weighted Pull-ups', 'KH Schrägbankdrücken', 'Brustgestütztes Rudern', 'KH Schulterdrücken sitzend']);
 
+// Katalog aller Plan-Übungen: Name → Muskelgruppe und Wdh-Bereich.
+const EXINFO = {}, GROUPS = [];
+for (const k of ORDER) for (const sl of PLAN[k].slots || []) {
+  if (!GROUPS.includes(sl.slot)) GROUPS.push(sl.slot);
+  for (const o of sl.opts) EXINFO[o] ??= { slot: sl.slot, lo: sl.lo, hi: sl.hi };
+}
+const APPV = 5;
+
 /* ---------- Helpers ---------- */
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -196,7 +210,7 @@ let D;
 function defStart() { const d = new Date(); const wd = (d.getDay() + 6) % 7; d.setDate(d.getDate() + (wd >= 5 ? 7 - wd : -wd)); return ds(d); }
 function load() {
   try { D = JSON.parse(localStorage.getItem(KEY)); } catch (e) { D = null; }
-  D = Object.assign({ v: 1, settings: {}, bw: [], sessions: {}, acts: {}, custom: {}, moves: {}, variants: {}, split: {} }, D || {});
+  D = Object.assign({ v: 1, settings: {}, bw: [], sessions: {}, acts: {}, custom: {}, moves: {}, variants: {}, split: {}, order: {} }, D || {});
   D.settings = Object.assign({ start: defStart(), deloads: [], skips: [], lastBackup: null }, D.settings);
 }
 function save() { try { localStorage.setItem(KEY, JSON.stringify(D)); } catch (e) { toast('Speichern fehlgeschlagen!'); } }
@@ -290,7 +304,27 @@ function missed(date) {
 }
 
 /* ---------- Heute ---------- */
-function slotName(sid, slot) { return D.sessions[cur.date]?.ex?.[sid]?.name || cur['pick_' + sid] || slot.opts[0]; }
+function slotName(sid, slot) { return D.sessions[cur.date]?.ex?.[sid]?.name || slot.opts[0]; }
+// Info zu einer Übung: aus dem Katalog, sonst aus dem Platz, in dem sie als eigene Variante angelegt wurde.
+function exInfo(name, sl) {
+  if (EXINFO[name]) return EXINFO[name];
+  for (const [sid, L] of Object.entries(D.custom)) if (L.some(c => c.name === name)) { const h = allSlots().find(x => x.id === sid); if (h) return { slot: h.slot, lo: h.lo, hi: h.hi }; }
+  return { slot: sl.slot, lo: sl.lo, hi: sl.hi };
+}
+const allSlots = () => ORDER.flatMap(k => PLAN[k].slots || []);
+const extraSlot = x => { const i = EXINFO[x.name] || { slot: 'Zusatz', lo: 6, hi: 10 }; return { id: x.id, slot: i.slot, opts: [x.name], lo: i.lo, hi: i.hi, sets: 2, extra: 1 }; };
+// Übungen des aktuellen Tages: Plan + Zusatzübungen, in gespeicherter Reihenfolge.
+function slotsToday() {
+  const day = curDay(), P = PLAN[day]; if (!P.slots) return [];
+  const sess = D.sessions[cur.date];
+  const L = [...P.slots, ...(sess?.extra || []).map(extraSlot)];
+  const ord = sess?.order || D.order[day];
+  if (!ord) return L;
+  const pos = id => { const i = ord.indexOf(id); return i < 0 ? 1e3 + L.findIndex(x => x.id === id) : i; };
+  return L.sort((a, b) => pos(a.id) - pos(b.id));
+}
+const findSlot = sid => slotsToday().find(s => s.id === sid);
+const ensureSess = () => { const s = (D.sessions[cur.date] ??= { day: curDay(), ex: {} }); s.day = curDay(); return s; };
 function renderHeute() {
   const H = history(), day = curDay(), P = PLAN[day], ph = phaseOf(cur.date), today = todayS();
   const wk = weekIdx(cur.date);
@@ -312,8 +346,11 @@ function renderHeute() {
   if (ph.k === 'del' && ph.auto) h += `<div class="info">Geplanter Deload. Fühlst du dich richtig frisch und die Werte steigen noch, kannst du ihn um eine Woche verschieben. <div class="row" style="margin-top:8px"><button class="btn ghost" data-act="skipDel">Um 1 Woche verschieben</button></div></div>`;
   if (cur.date !== today) h += `<div class="info">Du trägst für <b>${esc(fmtLong(cur.date))}</b> ein. <button class="back" data-act="toToday">Zurück zu heute</button></div>`;
   if (P.slots) {
-    if (P.slots.some(s => s.opts.some(isBW)) && bwAt(cur.date) == null) h += `<div class="info"><b>Körpergewicht fehlt.</b> Für Dips und Klimmzüge rechnet die App dein Körpergewicht mit ein. <div class="row" style="margin-top:8px"><div class="fld" style="flex:1"><input id="bwQuick" inputmode="decimal" placeholder="z. B. 80"><span>kg</span></div><button class="btn" data-act="bwQuick">Speichern</button></div></div>`;
-    h += P.slots.map(sl => card(sl, H, ph)).join('');
+    const SL = slotsToday();
+    if (SL.some(s => isBW(slotName(s.id, s))) && bwAt(cur.date) == null) h += `<div class="info"><b>Körpergewicht fehlt.</b> Für Dips und Klimmzüge rechnet die App dein Körpergewicht mit ein. <div class="row" style="margin-top:8px"><div class="fld" style="flex:1"><input id="bwQuick" inputmode="decimal" placeholder="z. B. 80"><span>kg</span></div><button class="btn" data-act="bwQuick">Speichern</button></div></div>`;
+    h += `<div class="tools"><button class="chip" data-act="order">Reihenfolge ändern</button>${(D.sessions[cur.date]?.order || D.order[day]) ? '<span class="muted" style="align-self:center">eigene Reihenfolge</span>' : ''}</div>`;
+    h += SL.map(sl => card(sl, H, ph)).join('');
+    h += `<button class="add" style="width:100%;margin:0 0 14px" data-act="addExtra">+ Übung hinzufügen</button>`;
     h += `<p class="muted">Datum ändern (nachtragen): <input type="date" class="plain" id="dateIn" value="${cur.date}" style="width:auto;display:inline-block"></p>`;
   } else {
     const done = D.acts[cur.date] || {};
@@ -335,9 +372,8 @@ function slotStyle(sid, name) {
 }
 const refOf = (H, key) => [...(H[key] || [])].filter(x => x.d < cur.date).reverse().find(x => !x.del);
 function ensureEntry(sid) {
-  const sl = PLAN[curDay()].slots.find(s => s.id === sid), name = slotName(sid, sl), st = slotStyle(sid, name);
-  const sess = (D.sessions[cur.date] ??= { day: curDay(), ex: {} });
-  sess.day = curDay();
+  const sl = findSlot(sid), name = slotName(sid, sl), st = slotStyle(sid, name);
+  const sess = ensureSess();
   const e = (sess.ex[sid] ??= { name, sets: [] });
   if (e.style === undefined) e.style = st;
   return e;
@@ -360,7 +396,8 @@ function card(sl, H, ph) {
   const ref = refOf(H, key);
   const sets = ph.k === 'del' ? 1 : sl.sets;
   const nSets = Math.max(sets, entry?.sets?.length || 0);
-  const hi = sl.hi, lo = sl.lo;
+  const info = exInfo(name, sl), hi = info.hi, lo = info.lo;
+  const foreign = !sl.extra && !sl.opts.includes(name) && !(D.custom[sl.id] || []).some(c => c.name === name);
   let adv;
   if (!ref) adv = (style ? 'Noch keine Daten für diese Ausführung.' : 'Noch keine Daten.') + (ph.k === 'ein' ? ' Start mit ca. 70 % deines alten Gewichts.' : '');
   else if (ph.k === 'del') adv = `Gleiches Gewicht, Stopp bei ${lo} Wdh.`;
@@ -382,7 +419,7 @@ function card(sl, H, ph) {
   const styleRow = `<div class="chips">${styles.length ? '<span class="lbl">Ausführung</span>' + ['', ...styles].map(x => `<button class="chip" data-act="style" data-sid="${sl.id}" data-style="${esc(x)}" aria-pressed="${x === style}">${x ? esc(x) : 'Standard'}</button>`).join('') : ''}<button class="chip" data-act="styleAdd" data-sid="${sl.id}" aria-label="Ausführung hinzufügen">${styles.length ? '+' : '+ Ausführung (z. B. Griff)'}</button></div>`;
   const refExtra = ref ? [tagTxt(ref.tags), ref.note].filter(Boolean).join(' · ') : '';
   return `<section class="card" data-slot="${sl.id}">
-    <div class="ch"><span>${esc(sl.slot)}</span>${ANCHORS.has(name) ? '<span class="tag">Anker</span>' : ''}${t.k !== 'neu' ? `<span class="badge ${t.k}">${t.t}</span>` : ''}<span class="rng">${sets} × ${lo}–${hi}${cap}</span></div>
+    <div class="ch"><span>${esc(foreign ? info.slot + ' · statt ' + sl.slot : sl.extra ? info.slot + ' · Zusatz' : sl.slot)}</span>${ANCHORS.has(name) ? '<span class="tag">Anker</span>' : ''}${t.k !== 'neu' ? `<span class="badge ${t.k}">${t.t}</span>` : ''}<span class="rng">${sets} × ${lo}–${hi}${cap}</span></div>
     <button class="exbtn" data-act="pick" data-sid="${sl.id}"><span>${esc(name)}</span><span class="chev">tauschen</span></button>
     ${styleRow}
     ${sl.note ? `<p class="last">${esc(sl.note)}</p>` : ''}
@@ -393,6 +430,7 @@ function card(sl, H, ph) {
     <div class="chips">${Object.entries(TAGS).map(([k, l]) => `<button class="chip" data-act="tag" data-sid="${sl.id}" data-tag="${k}" aria-pressed="${tags.includes(k)}">${l}</button>`).join('')}<button class="chip" data-act="note" data-sid="${sl.id}" aria-pressed="${noteOpen}">Notiz</button></div>
     ${noteOpen ? `<input class="plain note" data-note="${sl.id}" value="${esc(note)}" placeholder="z. B. Sitz Stufe 4, Ellbogen zwickt" autocomplete="off" enterkeyhint="done">` : ''}
     <p class="res" data-res="${sl.id}">${verdict(sl, H)}</p>
+    ${sl.extra ? `<button class="back" data-act="rmExtra" data-sid="${sl.id}">Zusatzübung entfernen</button>` : foreign ? `<button class="back" data-act="resetEx" data-sid="${sl.id}">Zurück zu ${esc(sl.opts[0])}</button>` : ''}
   </section>`;
 }
 function setVal(sid, i, k, v) {
@@ -404,7 +442,7 @@ function setVal(sid, i, k, v) {
 const STYLE_SUG = ['Griff vertikal', 'Griff horizontal', 'Griff neutral', 'Griff eng', 'Griff breit', 'Untergriff', 'Obergriff', 'Einarmig'];
 function openStyle(sid) {
   sheetSlot = sid;
-  const sl = PLAN[curDay()].slots.find(s => s.id === sid), name = slotName(sid, sl), have = D.variants[name] || [];
+  const sl = findSlot(sid), name = slotName(sid, sl), have = D.variants[name] || [];
   $('#sheetIn').innerHTML = `<h2 style="margin-top:0">Ausführung: ${esc(name)}</h2>
     <p class="muted">Jede Ausführung bekommt einen eigenen Verlauf, damit z. B. vertikaler und horizontaler Griff nicht vermischt werden. „Standard“ sind alle Einträge ohne Angabe. Kleinigkeiten wie die Sitzhöhe besser als Notiz.</p>
     ${have.length ? '<p class="muted" style="margin:12px 0 6px">Deine Ausführungen</p>' + have.map(x => `<div class="row" style="margin-bottom:8px;flex-wrap:nowrap"><button class="opt" style="flex:1;margin:0" data-pickstyle="${esc(x)}">${esc(x)}</button><button class="btn ghost" data-rmstyle="${esc(x)}">Entfernen</button></div>`).join('') : ''}
@@ -421,30 +459,66 @@ function pickStyle(x) {
   e.style = x; save(); closeSheet(); render();
 }
 function updRes(sid) {
-  const sl = PLAN[curDay()].slots?.find(s => s.id === sid), el = document.querySelector(`[data-res="${sid}"]`);
+  const sl = findSlot(sid), el = document.querySelector(`[data-res="${sid}"]`);
   if (sl && el) el.innerHTML = verdict(sl, history());
 }
 
+let sheetMode = 'swap';
+// Katalog als Chips, gruppiert nach Muskelgruppe (inkl. eigener Übungen).
+function catalog(sel) {
+  const by = {};
+  for (const [n, i] of Object.entries(EXINFO)) (by[i.slot] ??= []).push(n);
+  for (const [sid, L] of Object.entries(D.custom)) { const h = allSlots().find(x => x.id === sid); const g = h ? h.slot : 'Eigene'; for (const c of L) if (!(by[g] ??= []).includes(c.name)) by[g].push(c.name); }
+  return [...GROUPS, 'Eigene'].filter(g => by[g]).map(g => `<p class="grp">${esc(g)}</p><div class="chips">${by[g].map(n => `<button class="chip" data-opt="${esc(n)}" aria-pressed="${n === sel}">${esc(n)}</button>`).join('')}</div>`).join('');
+}
 function openPick(sid) {
-  sheetSlot = sid;
-  const sl = PLAN[curDay()].slots.find(s => s.id === sid), name = slotName(sid, sl);
-  const opts = [...sl.opts, ...(D.custom[sid] || []).map(c => c.name)];
-  $('#sheetIn').innerHTML = `<h2 style="margin-top:0">${esc(sl.slot)}: Übung wählen</h2>
-    <p class="muted">Jede Variante hat ihren eigenen Verlauf. Die erste ist die Plan-Übung.</p>
-    ${opts.map(o => `<button class="opt" data-opt="${esc(o)}" aria-pressed="${o === name}">${esc(o)}${isBW(o) ? ' <span class="muted">· mit Körpergewicht</span>' : ''}</button>`).join('')}
-    <label class="f" for="newEx">Eigene Variante hinzufügen</label>
+  sheetSlot = sid; sheetMode = 'swap';
+  const sl = findSlot(sid), name = slotName(sid, sl);
+  const opts = sl.extra ? [] : [...sl.opts, ...(D.custom[sid] || []).map(c => c.name)];
+  $('#sheetIn').innerHTML = `<h2 style="margin-top:0">${esc(sl.extra ? 'Zusatzübung' : sl.slot)}: Übung wählen</h2>
+    ${opts.length ? `<p class="muted">Varianten für diesen Platz. Die erste ist die Plan-Übung.</p>
+    ${opts.map(o => `<button class="opt" data-opt="${esc(o)}" aria-pressed="${o === name}">${esc(o)}${isBW(o) ? ' <span class="muted">· mit Körpergewicht</span>' : ''}</button>`).join('')}` : ''}
+    <details ${opts.includes(name) ? '' : 'open'}><summary>Ganz andere Übung (nur für heute)</summary>
+    <p class="muted">Z. B. eine Brustübung statt Klimmzügen. Gilt nur für dieses Training, nächstes Mal steht wieder der Plan da. Jede Übung behält ihren eigenen Verlauf.</p>${catalog(name)}</details>
+    <label class="f" for="newEx">Eigene Übung anlegen</label>
     <input id="newEx" class="plain" placeholder="z. B. Latziehen V-Griff" autocomplete="off">
     <label class="chk"><input type="checkbox" id="newBw"> Körpergewicht zählt mit (z. B. Dips-/Klimmzug-Variante)</label>
     <div class="row"><button class="btn" data-act="addEx">Hinzufügen</button><button class="btn ghost" data-act="closeSheet">Abbrechen</button></div>`;
   $('#sheet').classList.add('on');
 }
+function openAdd() {
+  sheetSlot = null; sheetMode = 'add';
+  $('#sheetIn').innerHTML = `<h2 style="margin-top:0">Übung hinzufügen</h2>
+    <p class="muted">Kommt nur heute dazu, ans Ende der Liste. Mit „Reihenfolge ändern“ kannst du sie verschieben.</p>${catalog('')}
+    <label class="f" for="newEx">Eigene Übung</label>
+    <input id="newEx" class="plain" placeholder="z. B. Kabelzug Flys" autocomplete="off">
+    <label class="chk"><input type="checkbox" id="newBw"> Körpergewicht zählt mit</label>
+    <div class="row"><button class="btn" data-act="addEx">Hinzufügen</button><button class="btn ghost" data-act="closeSheet">Abbrechen</button></div>`;
+  $('#sheet').classList.add('on');
+}
 function choose(name) {
-  const sid = sheetSlot; cur['pick_' + sid] = name;
-  const e = D.sessions[cur.date]?.ex?.[sid];
-  if (e) { e.name = name; e.style = lastStyle(name); save(); }
+  if (sheetMode === 'add') {
+    const sess = ensureSess(), L = (sess.extra ??= []);
+    let n = 1; while (L.some(x => x.id === 'x' + n)) n++;
+    L.push({ id: 'x' + n, name }); save(); closeSheet(); render();
+    document.querySelector(`[data-slot="x${n}"]`)?.scrollIntoView({ block: 'center' });
+    return;
+  }
+  const e = ensureEntry(sheetSlot);
+  e.name = name; e.style = lastStyle(name); save();
   closeSheet(); render();
 }
-function closeSheet() { $('#sheet').classList.remove('on'); sheetSlot = null; }
+// Reihenfolge: gilt für heute; optional als feste Reihenfolge für diesen Wochentag.
+function openOrder() {
+  const L = slotsToday(), day = curDay();
+  $('#sheetIn').innerHTML = `<h2 style="margin-top:0">Reihenfolge</h2>
+    <p class="muted">Gilt für dieses Training. Soll sie bleiben, unten als feste Reihenfolge für ${esc(DNAME[day])} speichern.</p>
+    ${L.map((sl, i) => `<div class="ord"><span>${esc(slotName(sl.id, sl))}</span><button data-mv="${sl.id}" data-d="-1" aria-label="Nach oben" ${i ? '' : 'disabled'}>↑</button><button data-mv="${sl.id}" data-d="1" aria-label="Nach unten" ${i < L.length - 1 ? '' : 'disabled'}>↓</button></div>`).join('')}
+    <div class="row" style="margin-top:12px"><button class="btn" data-act="closeSheet">Fertig</button><button class="btn ghost" data-act="ordKeep">Fest für ${esc(DNAME[day])} speichern</button></div>
+    ${(D.sessions[cur.date]?.order || D.order[day]) ? `<button class="back" data-act="ordReset">Plan-Reihenfolge wiederherstellen</button>` : ''}`;
+  $('#sheet').classList.add('on');
+}
+function closeSheet() { $('#sheet').classList.remove('on'); sheetSlot = null; sheetMode = 'swap'; }
 
 /* ---------- Verlauf ---------- */
 function weekGrid() {
@@ -530,6 +604,7 @@ function renderMehr() {
     <input type="file" id="impFile" accept="application/json,.json,text/plain" class="plain">
     <details><summary>Oder Text einfügen</summary><textarea id="impText" placeholder="Backup-Text hier einfügen"></textarea><button class="btn ghost" data-act="impText" style="margin-top:6px">Text prüfen</button></details>
     <div id="impConfirm"></div>`;
+  h += `<p class="muted" style="margin-top:24px">App-Version ${APPV}</p>`;
   h += `<h2>Regeln</h2><ul class="muted">
     <li>Grundübungen 5–8 Wdh, Zusatzübungen 6–10 Wdh, jeder Satz bis Versagen.</li>
     <li>Oberes Ende in allen Sätzen geschafft → nächstes Mal mehr Gewicht.</li>
@@ -586,9 +661,13 @@ $('#app').addEventListener('click', e => {
   if (b.dataset.detail) { detail = b.dataset.detail; render(); scrollTo(0, 0); return; }
   const act = b.dataset.act, sid = b.dataset.sid;
   if (act === 'pick') openPick(sid);
+  else if (act === 'order') openOrder();
+  else if (act === 'addExtra') openAdd();
+  else if (act === 'rmExtra') { const sess = D.sessions[cur.date]; if (sess) { sess.extra = (sess.extra || []).filter(x => x.id !== sid); delete sess.ex[sid]; if (sess.order) sess.order = sess.order.filter(x => x !== sid); save(); } render(); }
+  else if (act === 'resetEx') { const en = ensureEntry(sid), sl = findSlot(sid); en.name = sl.opts[0]; en.style = lastStyle(sl.opts[0]); save(); render(); }
   else if (act === 'styleAdd') openStyle(sid);
   else if (act === 'style') { const en = ensureEntry(sid); en.style = b.dataset.style; save(); render(); }
-  else if (act === 'split') { const n = slotName(sid, PLAN[curDay()].slots.find(s => s.id === sid)); D.split[n] = !D.split[n]; if (!D.split[n]) delete D.split[n]; save(); render(); }
+  else if (act === 'split') { const n = slotName(sid, findSlot(sid)); D.split[n] = !D.split[n]; if (!D.split[n]) delete D.split[n]; save(); render(); }
   else if (act === 'tag') { const en = ensureEntry(sid), T = (en.tags ??= []), k = b.dataset.tag; T.includes(k) ? T.splice(T.indexOf(k), 1) : T.push(k); save(); render(); }
   else if (act === 'note') {
     const en = D.sessions[cur.date]?.ex?.[sid];
@@ -597,7 +676,7 @@ $('#app').addEventListener('click', e => {
     if (cur['n_' + sid]) document.querySelector(`[data-note="${sid}"]`)?.focus();
   }
   else if (act === 'addSet') {
-    const sl = PLAN[curDay()].slots.find(s => s.id === sid), en = ensureEntry(sid);
+    const sl = findSlot(sid), en = ensureEntry(sid);
     const ph = phaseOf(cur.date); const base = Math.max(ph.k === 'del' ? 1 : sl.sets, en.sets.length);
     while (en.sets.length < base + 1) en.sets.push({ w: '', r: '' });
     save(); render();
@@ -623,9 +702,16 @@ $('#sheet').addEventListener('click', e => {
   if (e.target.id === 'sheet') return closeSheet();
   const b = e.target.closest('button'); if (!b) return;
   if (b.dataset.opt) choose(b.dataset.opt);
+  else if (b.dataset.mv) {
+    const ids = slotsToday().map(x => x.id), i = ids.indexOf(b.dataset.mv), j = i + +b.dataset.d;
+    if (j < 0 || j >= ids.length) return;
+    [ids[i], ids[j]] = [ids[j], ids[i]]; ensureSess().order = ids; save(); render(); openOrder();
+  }
+  else if (b.dataset.act === 'ordKeep') { const ids = slotsToday().map(x => x.id).filter(id => !id.startsWith('x')); D.order[curDay()] = ids; ensureSess().order = slotsToday().map(x => x.id); save(); closeSheet(); render(); toast('Reihenfolge für ' + DNAME[curDay()] + ' gespeichert'); }
+  else if (b.dataset.act === 'ordReset') { delete D.order[curDay()]; const sess = D.sessions[cur.date]; if (sess) delete sess.order; save(); closeSheet(); render(); toast('Plan-Reihenfolge'); }
   else if (b.dataset.pickstyle) pickStyle(b.dataset.pickstyle);
   else if (b.dataset.rmstyle) {
-    const sid = sheetSlot, n = slotName(sid, PLAN[curDay()].slots.find(s => s.id === sid)), x = b.dataset.rmstyle;
+    const sid = sheetSlot, n = slotName(sid, findSlot(sid)), x = b.dataset.rmstyle;
     D.variants[n] = (D.variants[n] || []).filter(v => v !== x);
     const en = D.sessions[cur.date]?.ex?.[sid]; if (en && en.style === x) en.style = '';
     save(); openStyle(sid); render();
@@ -634,7 +720,8 @@ $('#sheet').addEventListener('click', e => {
   else if (b.dataset.act === 'closeSheet') closeSheet();
   else if (b.dataset.act === 'addEx') {
     const n = $('#newEx').value.trim(); if (!n) { toast('Bitte Namen eingeben'); return; }
-    (D.custom[sheetSlot] ??= []).some(c => c.name === n) || D.custom[sheetSlot].push({ name: n, bw: $('#newBw').checked });
+    const ck = sheetMode === 'add' ? 'extra' : sheetSlot;
+    (D.custom[ck] ??= []).some(c => c.name === n) || D.custom[ck].push({ name: n, bw: $('#newBw').checked });
     save(); choose(n);
   }
 });
@@ -675,7 +762,12 @@ function jumpToCurrent() {
 if ('scrollRestoration' in window.history) window.history.scrollRestoration = 'manual'; // window.: history() ist hier die Auswertung
 render();
 requestAnimationFrame(jumpToCurrent);
-if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
+if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+  // Neue Version übernommen → einmal neu laden (nicht während einer Eingabe; Daten sind ohnehin gespeichert).
+  const had = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (had && !document.activeElement?.dataset?.k) location.reload(); });
+  navigator.serviceWorker.register('sw.js').then(r => document.addEventListener('visibilitychange', () => { if (!document.hidden) r.update().catch(() => {}); })).catch(() => {});
+}
 }
 </script>
 </body>
